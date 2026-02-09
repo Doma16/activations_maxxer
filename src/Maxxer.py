@@ -1,7 +1,10 @@
-import torch
 import cv2
+import torch
 import numpy as np
-
+from tqdm import tqdm
+from PIL import Image
+from torchvision import transforms
+import torch.nn.functional as F
 
 class Maxxer:
     def __init__(
@@ -59,13 +62,21 @@ class Maxxer:
             named_modules.append((name, type(module)))
         return named_modules
 
-    def optimize(self, animate=False):
+    def optimize(self, input_image=None, animate=False):
         x = torch.rand(size=(self.input_shape), device=self.device, requires_grad=True)
+        if input_image:
+            im = Image.open(input_image)
+            to_tensor = transforms.ToTensor()
+            im = to_tensor(im)
+            im = im[:3, :, :].unsqueeze(0)
+            # im = F.interpolate(im, size=self.input_shape[-2:], mode="bilinear")
+            x = im.to(self.device)
+            x.requires_grad_(True)
+
         optimizer = torch.optim.Adam([x], lr=self.lr)
 
-        if animate:
-            frames = []
-        for epoch in range(self.epochs):
+        frames = []
+        for epoch in tqdm(range(self.epochs)):
             optimizer.zero_grad()
             _ = self.model(x)
 
@@ -74,9 +85,18 @@ class Maxxer:
                 loss += -value[0, self.position].mean()
 
             loss += torch.sqrt((x**2).mean())  # L2
+            # loss += x.mean()
 
             loss.backward()
             optimizer.step()
+
+            with torch.no_grad():
+                q25 = torch.quantile(x.view(x.size(0), -1), 0.20, dim=1).view(-1,1,1,1)
+                q75 = torch.quantile(x.view(x.size(0), -1), 0.80, dim=1).view(-1,1,1,1)
+                x.clamp_(min=q25, max=q75)
+                x_min = x.view(x.size(0), -1).min(dim=1)[0].view(-1,1,1,1)
+                x_max = x.view(x.size(0), -1).max(dim=1)[0].view(-1,1,1,1)
+                x[:] = (x - x_min) / (x_max - x_min + 1e-8)
 
             if animate and epoch % 2 == 0:
                 frame = x.cpu().detach().squeeze().permute(1, 2, 0).numpy()
@@ -90,7 +110,4 @@ class Maxxer:
 
             self.activations.clear()
 
-        if animate:
-            return x, frames
-        else:
-            return x, None
+        return x, frames
